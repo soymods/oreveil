@@ -25,5 +25,5 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build
-        run: ./gradlew build
+      - name: Build and verify release artifact
+        run: ./gradlew buildAllTargets

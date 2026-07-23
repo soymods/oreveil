@@ -77,7 +77,7 @@ With Oreveil's optional private salted distribution enabled, fake ore signals ma
 3. For Paper servers, optionally install a compatible version of ProtocolLib.
 4. Restart your server.
 5. Run `/oreveil` as an operator or a player with `oreveil.admin`.
-6. Use `/oreveil diagnostics` and `/oreveil inspect` to verify behavior.
+6. Use `/oreveil doctor`, `/oreveil diagnostics`, and `/oreveil inspect` to verify behavior.
 
 # Compatibility
 
@@ -103,6 +103,7 @@ With Oreveil's optional private salted distribution enabled, fake ore signals ma
 
 - `/oreveil`
 - `/oreveil status`
+- `/oreveil doctor`
 - `/oreveil inspect`
 - `/oreveil diagnostics`
 - `/oreveil reload`

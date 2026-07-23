@@ -89,6 +89,7 @@ Oreveil is designed to be manageable from config files, an in-game admin GUI, an
 - Use commands for precise edits, diagnostics, console administration, and workflows that are easier to script.
 - Use `/oreveil help <topic>` for focused command examples. Topics include `settings`, `exposure`, `host`, `ores`, `profile`, `world`, and `diagnostics`.
 - Use `/oreveil inspect` to inspect how a targeted block is currently classified and presented to the client.
+- Use `/oreveil doctor` for a release-critical runtime check covering server adapter, transport, ProtocolLib, private secrets, and managed-world support.
 - Use `/oreveil diagnostics` to inspect packet rewrite counters, chunk priming counters, and cached ore/salt index sizes.
 - Use `/oreveil reset confirm` to restore bundled defaults. Oreveil backs up the current `config.yml` first.
 
@@ -114,6 +115,7 @@ Compact status, inspection, and diagnostics:
 
 ```mcfunction
 /oreveil status
+/oreveil doctor
 /oreveil inspect
 /oreveil diagnostics
 /oreveil reload
@@ -280,11 +282,13 @@ Useful options:
 - `SERVER_PORT=<port>`: write a specific dev server port; when omitted, the script starts at `25565` and picks the next available port.
 - `JAVA_BIN=<path>` or `JAVA16_HOME`/`JAVA17_HOME`/`JAVA21_HOME`/`JAVA25_HOME`: choose the Java runtime used to start the server. The script requires exact Java 16 for `1.16.x`/`1.17.x`, Java 17 or newer for `1.18.x`-`1.20.4`, Java 21 or newer for `1.20.5+`, and Java 25 or newer for `26.x`.
 
-In game, run `/oreveil` to open the admin GUI, then use Diagnostics after joining and moving around.
+In game, run `/oreveil` to open the admin GUI, then use `/oreveil doctor` and Diagnostics after joining and moving around.
 
 For Paper packet testing, confirm that chunk rewrite packet/entry counters increase and failures stay at `0`, or that Oreveil logs one chunk rewrite disablement and continues using chunk priming on runtimes where full chunk rewriting is disabled.
 
 For Folia testing, confirm the startup log says Folia was detected, transport is `BlockUpdateSync`, and managed-world generation commands return the expected unsupported message. Mine around protected ores, move across chunk borders, teleport, respawn, and reopen `/oreveil` to smoke test the region-scheduled sync paths.
+
+Use [`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md) before publishing a public jar.
 
 ### Project Layout
 

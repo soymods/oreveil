@@ -4,6 +4,7 @@ plugins {
 }
 
 import org.gradle.api.attributes.java.TargetJvmVersion
+import java.util.zip.ZipFile
 
 group = property("maven_group") as String
 version = property("plugin_version") as String
@@ -84,6 +85,56 @@ tasks.jar {
             "Oreveil-Supported-Minecraft" to "1.16.x-1.21.x, 26.x",
         )
     }
+}
+
+tasks.register("verifyReleaseArtifact") {
+    group = "verification"
+    description = "Checks the release jar metadata, dependency boundaries, and Java 16 bytecode target."
+    dependsOn(tasks.jar)
+
+    doLast {
+        val jarFile = tasks.jar.get().archiveFile.get().asFile
+        ZipFile(jarFile).use { zip ->
+            val names = zip.entries().asSequence().map { it.name }.toSet()
+            listOf("plugin.yml", "config.yml", "META-INF/MANIFEST.MF").forEach { required ->
+                if (required !in names) {
+                    throw GradleException("Release jar is missing $required")
+                }
+            }
+
+            val forbiddenPrefixes = listOf(
+                "com/comphenix/",
+                "com/destroystokyo/",
+                "io/papermc/",
+                "org/bukkit/"
+            )
+            val bundledDependency = names.firstOrNull { name ->
+                forbiddenPrefixes.any { prefix -> name.startsWith(prefix) }
+            }
+            if (bundledDependency != null) {
+                throw GradleException("Release jar unexpectedly bundles server/API dependency class $bundledDependency")
+            }
+
+            zip.entries().asSequence()
+                .filter { it.name.endsWith(".class") }
+                .forEach { entry ->
+                    zip.getInputStream(entry).use { input ->
+                        val header = ByteArray(8)
+                        if (input.read(header) != header.size) {
+                            throw GradleException("Could not read class header for ${entry.name}")
+                        }
+                        val major = ((header[6].toInt() and 0xFF) shl 8) or (header[7].toInt() and 0xFF)
+                        if (major > 60) {
+                            throw GradleException("${entry.name} targets classfile major $major, expected Java 16 or lower")
+                        }
+                    }
+                }
+        }
+    }
+}
+
+tasks.check {
+    dependsOn("verifyReleaseArtifact")
 }
 
 // Retain the old command as a compatibility alias for release automation.

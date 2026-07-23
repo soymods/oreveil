@@ -72,6 +72,7 @@ public final class OreveilCommand implements CommandExecutor, TabCompleter {
             case "reset", "defaults" -> handleReset(sender, label, args);
             case "inspect" -> handleInspect(sender);
             case "status" -> handleStatus(sender, label);
+            case "doctor", "check" -> handleDoctor(sender, label);
             case "diagnostics", "diag" -> handleDiagnostics(sender);
             case "settings" -> handleSettings(sender, label, args);
             case "get" -> handleGet(sender, label, args);
@@ -105,6 +106,7 @@ public final class OreveilCommand implements CommandExecutor, TabCompleter {
                 "reset",
                 "inspect",
                 "status",
+                "doctor",
                 "diagnostics",
                 "settings",
                 "get",
@@ -399,6 +401,89 @@ public final class OreveilCommand implements CommandExecutor, TabCompleter {
         } else {
             sendMessage(sender, "Oreveil", CONTROLS, Component.text("Use /" + label + " help for advanced commands.", BASE));
         }
+        sendDivider(sender);
+        return true;
+    }
+
+    private boolean handleDoctor(CommandSender sender, String label) {
+        OreveilConfig config = plugin.oreveilConfig();
+        ObfuscationMetrics.Snapshot metrics = plugin.obfuscationService().metricsSnapshot();
+        boolean folia = plugin.isFoliaRuntime();
+        boolean protocolLibPresent = plugin.isProtocolLibPresent();
+        boolean protocolLibTransport = plugin.obfuscationService().transportName().equalsIgnoreCase("PROTOCOLLIB");
+        boolean chunkRewriteActive = protocolLibTransport && metrics.chunkPacketsRewritten() > 0 && metrics.chunkRewriteFailures() == 0;
+        boolean fallbackExpected = folia || !protocolLibPresent || !plugin.supportsChunkPacketRewrite();
+        boolean fallbackObserved = !protocolLibTransport || metrics.chunkPacketsPrimed() > 0 || metrics.syntheticBlockChangesSent() > 0;
+
+        sendDivider(sender);
+        sendMessage(
+            sender,
+            "Doctor",
+            STATUS,
+            Component.text("Server: ", BASE)
+                .append(highlight(Bukkit.getName() + " " + Bukkit.getMinecraftVersion(), STATUS))
+                .append(Component.text("  Adapter: ", BASE))
+                .append(highlight(plugin.compatibilityAdapterName(), STATUS))
+        );
+        sendMessage(
+            sender,
+            "Doctor",
+            folia ? CONTROLS : STATUS,
+            Component.text("Runtime: ", BASE)
+                .append(highlight(folia ? "Folia" : "Paper-compatible", folia ? CONTROLS : STATUS))
+                .append(Component.text("  ProtocolLib: ", BASE))
+                .append(highlight(onOff(protocolLibPresent), protocolLibPresent ? STATUS : MUTED))
+                .append(Component.text("  Transport: ", BASE))
+                .append(highlight(plugin.obfuscationService().transportName(), STATUS))
+        );
+        sendMessage(
+            sender,
+            "Doctor",
+            chunkRewriteActive || fallbackExpected ? STATUS : CONTROLS,
+            Component.text("Chunk path: ", BASE)
+                .append(highlight(chunkPathSummary(chunkRewriteActive, fallbackExpected, fallbackObserved), chunkRewriteActive || fallbackExpected ? STATUS : CONTROLS))
+                .append(Component.text("  rewrites=", BASE))
+                .append(highlight(String.valueOf(metrics.chunkPacketsRewritten()), STATUS))
+                .append(Component.text("  failures=", BASE))
+                .append(highlight(String.valueOf(metrics.chunkRewriteFailures()), metrics.chunkRewriteFailures() == 0 ? STATUS : ERROR))
+        );
+        sendMessage(
+            sender,
+            "Doctor",
+            config.obfuscationEnabled() && !config.protectedOres().isEmpty() ? ORES : ERROR,
+            Component.text("Protection: ", BASE)
+                .append(highlight(onOff(config.obfuscationEnabled()), config.obfuscationEnabled() ? ORES : ERROR))
+                .append(Component.text("  ores=", BASE))
+                .append(highlight(String.valueOf(config.protectedOres().size()), config.protectedOres().isEmpty() ? ERROR : ORES))
+                .append(Component.text("  reveal=", BASE))
+                .append(highlight(onOff(config.revealOnExposure()), config.revealOnExposure() ? ORES : MUTED))
+        );
+        sendMessage(
+            sender,
+            "Doctor",
+            secretColor(config),
+            Component.text("Private secrets: salt=", BASE)
+                .append(highlight(config.saltSecret() == 0L ? "missing" : "set", config.saltSecret() == 0L ? ERROR : STATUS))
+                .append(Component.text("  worldgen=", BASE))
+                .append(highlight(config.worldGeneration().generationSecret() == 0L ? "missing" : "set", config.worldGeneration().generationSecret() == 0L ? ERROR : STATUS))
+        );
+        sendMessage(
+            sender,
+            "Doctor",
+            folia && config.worldGeneration().enabled() ? ERROR : STATUS,
+            Component.text("Managed world: ", BASE)
+                .append(highlight(onOff(config.worldGeneration().enabled()), config.worldGeneration().enabled() ? WORLD : MUTED))
+                .append(Component.text("  target=", BASE))
+                .append(highlight(config.worldGeneration().targetWorldName(), WORLD))
+                .append(Component.text("  Folia support=", BASE))
+                .append(highlight(folia ? "disabled" : "available", folia ? MUTED : STATUS))
+        );
+        sendMessage(
+            sender,
+            "Doctor",
+            CONTROLS,
+            Component.text("Use /" + label + " diagnostics after player movement to confirm live counters.", BASE)
+        );
         sendDivider(sender);
         return true;
     }
@@ -1253,6 +1338,7 @@ public final class OreveilCommand implements CommandExecutor, TabCompleter {
         sendMessage(sender, "Oreveil", CONTROLS, Component.text("Advanced command tools. Players can use /" + label + " to open the GUI.", BASE));
         sendMessage(sender, "Status", STATUS, commandLine("/" + label, STATUS, "Opens the admin GUI for players."));
         sendMessage(sender, "Status", STATUS, commandLine("/" + label + " status", STATUS, "Shows a compact runtime summary."));
+        sendMessage(sender, "Status", STATUS, commandLine("/" + label + " doctor", STATUS, "Checks release-critical runtime and protection state."));
         sendMessage(sender, "Status", STATUS, commandLine("/" + label + " diagnostics", STATUS, "Shows packet rewrite and cache counters."));
         sendMessage(sender, "Status", STATUS, commandLine("/" + label + " inspect", STATUS, "Inspects the targeted block."));
         sendMessage(sender, "World", WORLD, commandLine("/" + label + " profile <preset>", WORLD, "Changes the fake-ore behavior preset."));
@@ -1357,6 +1443,7 @@ public final class OreveilCommand implements CommandExecutor, TabCompleter {
     private void sendDiagnosticsHelp(CommandSender sender, String label) {
         sendDivider(sender);
         sendMessage(sender, "Status", STATUS, commandLine("/" + label + " status", STATUS, "Shows compact live controls."));
+        sendMessage(sender, "Status", STATUS, commandLine("/" + label + " doctor", STATUS, "Checks runtime, transport, secrets, and managed-world support."));
         sendMessage(sender, "Status", STATUS, commandLine("/" + label + " inspect", STATUS, "Explains the targeted block's visibility state."));
         sendMessage(sender, "Status", STATUS, commandLine("/" + label + " diagnostics", STATUS, "Shows packet rewrite, priming, and cache counters."));
         sendMessage(sender, "Status", STATUS, commandLine("/" + label + " transport AUTO", STATUS, "Uses ProtocolLib when available and falls back otherwise."));
@@ -1788,6 +1875,24 @@ public final class OreveilCommand implements CommandExecutor, TabCompleter {
 
     private Component highlight(String text, TextColor color) {
         return Component.text(text, color);
+    }
+
+    private String chunkPathSummary(boolean chunkRewriteActive, boolean fallbackExpected, boolean fallbackObserved) {
+        if (chunkRewriteActive) {
+            return "ProtocolLib rewrite active";
+        }
+        if (fallbackExpected) {
+            return fallbackObserved ? "fallback active as expected" : "fallback expected; move players to populate counters";
+        }
+        return "waiting for chunk rewrite counters";
+    }
+
+    private TextColor secretColor(OreveilConfig config) {
+        if ((config.saltedDistributionEnabled() && config.saltSecret() == 0L)
+            || (config.worldGeneration().enabled() && config.worldGeneration().generationSecret() == 0L)) {
+            return ERROR;
+        }
+        return STATUS;
     }
 
     private String onOff(boolean value) {

@@ -322,6 +322,18 @@ public final class OreveilPlugin extends JavaPlugin {
         return compatibility.adapterName();
     }
 
+    public boolean isFoliaRuntime() {
+        return scheduler.isFolia();
+    }
+
+    public boolean isProtocolLibPresent() {
+        return compatibility.isPluginPresent("ProtocolLib");
+    }
+
+    public boolean supportsChunkPacketRewrite() {
+        return compatibility.supportsChunkPacketRewrite();
+    }
+
     public void openAdminGui(Player player) {
         adminGui.open(player);
     }
