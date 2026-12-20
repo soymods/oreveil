@@ -6,6 +6,7 @@ import com.soymods.oreveil.config.OreveilConfig;
 import com.soymods.oreveil.config.OreveilWorldGenerationConfig;
 import com.soymods.oreveil.config.XrayProfile;
 import com.soymods.oreveil.obfuscation.ObfuscationMetrics;
+import com.soymods.oreveil.obfuscation.transport.ChunkRewriteStatus;
 import com.soymods.oreveil.obfuscation.transport.TransportMode;
 import com.soymods.oreveil.util.Materials;
 import com.soymods.oreveil.world.AuthoritativeWorldModel;
@@ -398,11 +399,12 @@ public final class OreveilAdminGui implements Listener {
         OreveilConfig config = plugin.oreveilConfig();
         ObfuscationMetrics.Snapshot metrics = plugin.obfuscationService().metricsSnapshot();
         AuthoritativeWorldModel.CacheStats cache = plugin.cacheStats();
+        ChunkRewriteStatus chunkRewriteStatus = plugin.obfuscationService().chunkRewriteStatus();
         inventory.setItem(10, item(DIAGNOSTICS_ICON, "Transport", TITLE,
             "Oreveil: " + plugin.getDescription().getVersion(),
             "Adapter: " + plugin.compatibilityAdapterName(),
             "Active: " + plugin.obfuscationService().transportName(),
-            "Intercepts chunk delivery: " + plugin.obfuscationService().handlesChunkDelivery()
+            "Chunk rewrite: " + chunkRewriteStatus.displayName()
         ));
         inventory.setItem(12, item(Material.COMPARATOR, "Packet Rewrites", TITLE,
             "Block packets: " + metrics.blockChangePacketsRewritten(),

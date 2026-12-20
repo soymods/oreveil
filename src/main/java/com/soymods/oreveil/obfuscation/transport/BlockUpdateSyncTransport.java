@@ -100,6 +100,15 @@ public final class BlockUpdateSyncTransport implements ObfuscationTransport {
         }
 
         Material visibleMaterial = materialResolver.apply(block, player);
+        if (visibleMaterial == block.getType()) {
+            // This is an intentional reveal correction (for example an ore
+            // exposed by a nearby break). Preserve the complete real state,
+            // rather than using Material#createBlockData(), which would lose
+            // direction and shape on stateful blocks.
+            player.sendBlockChange(block.getLocation(), block.getBlockData());
+            metrics.recordSyntheticBlockChange();
+            return;
+        }
         compatibility.sendBlockChange(player, block, visibleMaterial);
         metrics.recordSyntheticBlockChange();
     }
@@ -111,6 +120,17 @@ public final class BlockUpdateSyncTransport implements ObfuscationTransport {
 
         Location blockLocation = block.getLocation();
         Material visibleMaterial = materialResolver.apply(block, player);
+        if (visibleMaterial == block.getType()) {
+            BlockData actualBlockData = block.getBlockData();
+            scheduler.runFor(player, () -> {
+                if (config == null || !player.isOnline() || player.getWorld() != blockLocation.getWorld()) {
+                    return;
+                }
+                player.sendBlockChange(blockLocation, actualBlockData);
+                metrics.recordSyntheticBlockChange();
+            });
+            return;
+        }
         BlockData visibleBlockData = blockData(visibleMaterial);
         scheduler.runFor(player, () -> {
             if (config == null || !player.isOnline() || player.getWorld() != blockLocation.getWorld()) {
@@ -141,6 +161,11 @@ public final class BlockUpdateSyncTransport implements ObfuscationTransport {
     @Override
     public boolean handlesChunkDelivery() {
         return false;
+    }
+
+    @Override
+    public ChunkRewriteStatus chunkRewriteStatus() {
+        return ChunkRewriteStatus.unsupported("Block update sync transport does not rewrite full chunk packets.");
     }
 
     @Override

@@ -6,6 +6,7 @@ import com.soymods.oreveil.config.OreveilWorldGenerationConfig;
 import com.soymods.oreveil.config.XrayProfile;
 import com.soymods.oreveil.exposure.ExposureService;
 import com.soymods.oreveil.obfuscation.ObfuscationMetrics;
+import com.soymods.oreveil.obfuscation.transport.ChunkRewriteStatus;
 import com.soymods.oreveil.obfuscation.transport.TransportMode;
 import com.soymods.oreveil.world.AuthoritativeWorldModel;
 import com.soymods.oreveil.world.OreveilWorldGenerationService;
@@ -411,7 +412,7 @@ public final class OreveilCommand implements CommandExecutor, TabCompleter {
         boolean folia = plugin.isFoliaRuntime();
         boolean protocolLibPresent = plugin.isProtocolLibPresent();
         boolean protocolLibTransport = plugin.obfuscationService().transportName().equalsIgnoreCase("PROTOCOLLIB");
-        boolean chunkRewriteActive = protocolLibTransport && metrics.chunkPacketsRewritten() > 0 && metrics.chunkRewriteFailures() == 0;
+        ChunkRewriteStatus chunkRewriteStatus = plugin.obfuscationService().chunkRewriteStatus();
         boolean fallbackExpected = folia || !protocolLibPresent || !plugin.supportsChunkPacketRewrite();
         boolean fallbackObserved = !protocolLibTransport || metrics.chunkPacketsPrimed() > 0 || metrics.syntheticBlockChangesSent() > 0;
 
@@ -439,9 +440,9 @@ public final class OreveilCommand implements CommandExecutor, TabCompleter {
         sendMessage(
             sender,
             "Doctor",
-            chunkRewriteActive || fallbackExpected ? STATUS : CONTROLS,
+            chunkRewriteStatusColor(chunkRewriteStatus, fallbackExpected),
             Component.text("Chunk path: ", BASE)
-                .append(highlight(chunkPathSummary(chunkRewriteActive, fallbackExpected, fallbackObserved), chunkRewriteActive || fallbackExpected ? STATUS : CONTROLS))
+                .append(highlight(chunkPathSummary(chunkRewriteStatus, fallbackExpected, fallbackObserved), chunkRewriteStatusColor(chunkRewriteStatus, fallbackExpected)))
                 .append(Component.text("  rewrites=", BASE))
                 .append(highlight(String.valueOf(metrics.chunkPacketsRewritten()), STATUS))
                 .append(Component.text("  failures=", BASE))
@@ -500,8 +501,8 @@ public final class OreveilCommand implements CommandExecutor, TabCompleter {
             STATUS,
             Component.text("Transport: ", BASE)
                 .append(highlight(plugin.obfuscationService().transportName(), STATUS))
-                .append(Component.text("  Chunk delivery handled: ", BASE))
-                .append(highlight(String.valueOf(plugin.obfuscationService().handlesChunkDelivery()), STATUS))
+                .append(Component.text("  Chunk rewrite: ", BASE))
+                .append(highlight(plugin.obfuscationService().chunkRewriteStatus().displayName(), chunkRewriteStatusColor(plugin.obfuscationService().chunkRewriteStatus(), false)))
         );
         sendMessage(
             sender,
@@ -1877,14 +1878,25 @@ public final class OreveilCommand implements CommandExecutor, TabCompleter {
         return Component.text(text, color);
     }
 
-    private String chunkPathSummary(boolean chunkRewriteActive, boolean fallbackExpected, boolean fallbackObserved) {
-        if (chunkRewriteActive) {
+    private String chunkPathSummary(ChunkRewriteStatus chunkRewriteStatus, boolean fallbackExpected, boolean fallbackObserved) {
+        if (chunkRewriteStatus.state() == ChunkRewriteStatus.State.ACTIVE) {
             return "ProtocolLib rewrite active";
+        }
+        if (chunkRewriteStatus.state() == ChunkRewriteStatus.State.DISABLED) {
+            return "chunk rewrite disabled; fallback sync active";
         }
         if (fallbackExpected) {
             return fallbackObserved ? "fallback active as expected" : "fallback expected; move players to populate counters";
         }
-        return "waiting for chunk rewrite counters";
+        return "chunk rewrite " + chunkRewriteStatus.displayName();
+    }
+
+    private TextColor chunkRewriteStatusColor(ChunkRewriteStatus chunkRewriteStatus, boolean fallbackExpected) {
+        return switch (chunkRewriteStatus.state()) {
+            case ACTIVE -> STATUS;
+            case UNSUPPORTED -> fallbackExpected ? STATUS : CONTROLS;
+            case DISABLED -> fallbackExpected ? CONTROLS : ERROR;
+        };
     }
 
     private TextColor secretColor(OreveilConfig config) {

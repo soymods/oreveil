@@ -89,7 +89,7 @@ Oreveil is designed to be manageable from config files, an in-game admin GUI, an
 - Use commands for precise edits, diagnostics, console administration, and workflows that are easier to script.
 - Use `/oreveil help <topic>` for focused command examples. Topics include `settings`, `exposure`, `host`, `ores`, `profile`, `world`, and `diagnostics`.
 - Use `/oreveil inspect` to inspect how a targeted block is currently classified and presented to the client.
-- Use `/oreveil doctor` for a release-critical runtime check covering server adapter, transport, ProtocolLib, private secrets, and managed-world support.
+- Use `/oreveil doctor` for a release-critical runtime check covering server adapter, transport, ProtocolLib, chunk rewrite state, private secrets, and managed-world support.
 - Use `/oreveil diagnostics` to inspect packet rewrite counters, chunk priming counters, and cached ore/salt index sizes.
 - Use `/oreveil reset confirm` to restore bundled defaults. Oreveil backs up the current `config.yml` first.
 
@@ -192,7 +192,7 @@ Managed world tools:
 - The fallback transport does not rewrite full chunk payloads. It primes loaded chunks from Oreveil's protected-ore cache and keeps block updates synchronized, but it is not equivalent to compatible packet-level chunk rewriting.
 - `26.x` chunk rewriting is enabled through the same ProtocolLib runtime probe as modern `1.21.x` builds, but it still requires manual smoke testing before release promotion.
 - Folia fallback sync does not provide packet-level initial chunk sanitization. It primes loaded chunks across the server view distance after join, teleport, respawn, and chunk movement to reduce persistent initial ore leakage.
-- Seed-resilient placement requires private, non-zero `world-model.salt-secret` and `world-generation.secret` values when those features are enabled.
+- Seed-resilient placement uses private, non-zero `world-model.salt-secret` and `world-generation.secret` values. Oreveil generates these automatically when missing; admins may rotate them manually before enabling salted distribution or managed-world generation.
 
 ## License
 

@@ -4,6 +4,7 @@ import com.soymods.oreveil.compat.ServerCompatibility;
 import com.soymods.oreveil.config.OreveilConfig;
 import com.soymods.oreveil.exposure.ExposureService;
 import com.soymods.oreveil.obfuscation.transport.ObfuscationTransport;
+import com.soymods.oreveil.obfuscation.transport.ChunkRewriteStatus;
 import com.soymods.oreveil.util.BlockNeighborhoods;
 import com.soymods.oreveil.util.OreveilScheduler;
 import com.soymods.oreveil.world.AuthoritativeWorldModel;
@@ -351,6 +352,10 @@ public final class NetworkObfuscationService {
 
     public boolean handlesChunkDelivery() {
         return transport.handlesChunkDelivery();
+    }
+
+    public ChunkRewriteStatus chunkRewriteStatus() {
+        return transport.chunkRewriteStatus();
     }
 
     public String transportName() {

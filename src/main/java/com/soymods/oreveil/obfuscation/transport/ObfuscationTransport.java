@@ -19,5 +19,7 @@ public interface ObfuscationTransport {
 
     boolean handlesChunkDelivery();
 
+    ChunkRewriteStatus chunkRewriteStatus();
+
     String name();
 }

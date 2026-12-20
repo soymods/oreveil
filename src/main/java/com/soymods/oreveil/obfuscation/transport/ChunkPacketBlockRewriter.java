@@ -11,30 +11,40 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.World;
 
 final class ChunkPacketBlockRewriter {
     private static final int BLOCKS_PER_SECTION = 4096;
     private static final int BLOCK_MIN_INDIRECT_BITS = 4;
+    private static final int BLOCK_MAX_INDIRECT_BITS = 8;
     private static final int BLOCK_DIRECT_BITS = 15;
     private static final int BIOME_MIN_INDIRECT_BITS = 1;
+    private static final int BIOME_MAX_INDIRECT_BITS = 3;
     private static final int BIOME_DIRECT_BITS = 6;
 
     private final ChunkEntryProvider chunkEntryProvider;
     private final HostBlockResolver hostBlockResolver = new HostBlockResolver();
     private final StateIdResolver stateIds;
+    private final PacketFormat packetFormat;
 
     ChunkPacketBlockRewriter(AuthoritativeWorldModel worldModel) {
         this(
             new WorldModelChunkEntryProvider(worldModel),
-            new ProtocolLibStateIdResolver()
+            new ProtocolLibStateIdResolver(),
+            PacketFormat.current()
         );
     }
 
     ChunkPacketBlockRewriter(ChunkEntryProvider chunkEntryProvider, StateIdResolver stateIds) {
+        this(chunkEntryProvider, stateIds, PacketFormat.LEGACY);
+    }
+
+    ChunkPacketBlockRewriter(ChunkEntryProvider chunkEntryProvider, StateIdResolver stateIds, PacketFormat packetFormat) {
         this.chunkEntryProvider = chunkEntryProvider;
         this.stateIds = stateIds;
+        this.packetFormat = packetFormat;
     }
 
     RewriteResult rewrite(
@@ -58,31 +68,49 @@ final class ChunkPacketBlockRewriter {
             return RewriteResult.unchanged();
         }
 
+        Reader reader = new Reader(input);
         try {
-            Reader reader = new Reader(input);
             ByteArrayOutputStream output = new ByteArrayOutputStream(input.length);
             int rewritten = 0;
             int sectionCount = Math.max(0, (maxHeight - minHeight) / 16);
 
             for (int section = 0; section < sectionCount; section++) {
                 int sectionY = (minHeight >> 4) + section;
-                output.write(reader.readByte());
-                output.write(reader.readByte());
+                for (int headerByte = 0; headerByte < packetFormat.sectionHeaderBytes(); headerByte++) {
+                    output.write(reader.readByte());
+                }
 
-                PalettedContainer blocks = readContainer(reader, BLOCK_MIN_INDIRECT_BITS, BLOCK_DIRECT_BITS);
+                PalettedContainer blocks = readContainer(
+                    reader,
+                    BLOCKS_PER_SECTION,
+                    BLOCK_MIN_INDIRECT_BITS,
+                    BLOCK_MAX_INDIRECT_BITS,
+                    packetFormat.blockDirectBits()
+                );
                 RewriteContainerResult blockResult = rewriteBlockContainer(blocks, replacements, sectionY);
-                writeContainer(output, blockResult.container(), BLOCK_MIN_INDIRECT_BITS, BLOCK_DIRECT_BITS);
+                writeContainer(output, blockResult.container(), packetFormat, packetFormat.blockDirectBits());
                 rewritten += blockResult.rewrittenEntries();
 
-                PalettedContainer biomes = readContainer(reader, BIOME_MIN_INDIRECT_BITS, BIOME_DIRECT_BITS);
-                writeContainer(output, biomes, BIOME_MIN_INDIRECT_BITS, BIOME_DIRECT_BITS);
+                PalettedContainer biomes = readContainer(
+                    reader,
+                    64,
+                    BIOME_MIN_INDIRECT_BITS,
+                    BIOME_MAX_INDIRECT_BITS,
+                    packetFormat.biomeDirectBits()
+                );
+                writeContainer(output, biomes, packetFormat, packetFormat.biomeDirectBits());
             }
 
             output.write(input, reader.position(), input.length - reader.position());
             byte[] rewrittenBytes = output.toByteArray();
             return rewritten == 0 ? RewriteResult.unchanged() : RewriteResult.rewritten(rewrittenBytes, rewritten);
         } catch (RuntimeException exception) {
-            return RewriteResult.failed(exception);
+            return RewriteResult.failed(new IllegalStateException(
+                "Chunk buffer parse failed at byte " + reader.position()
+                    + " of " + input.length
+                    + " (next bytes: " + reader.preview(16) + ").",
+                exception
+            ));
         }
     }
 
@@ -114,7 +142,7 @@ final class ChunkPacketBlockRewriter {
         Map<Integer, Integer> replacements,
         int sectionY
     ) {
-        int[] values = container.expand(BLOCKS_PER_SECTION, BLOCK_DIRECT_BITS);
+        int[] values = container.expand(BLOCKS_PER_SECTION, packetFormat.blockDirectBits());
         int rewritten = 0;
         for (Map.Entry<Integer, Integer> replacement : replacements.entrySet()) {
             int[] loc = unpackLocal(replacement.getKey());
@@ -130,21 +158,33 @@ final class ChunkPacketBlockRewriter {
             }
         }
 
-        return new RewriteContainerResult(PalettedContainer.fromValues(values, BLOCK_MIN_INDIRECT_BITS, BLOCK_DIRECT_BITS), rewritten);
+        return new RewriteContainerResult(PalettedContainer.fromValues(
+            values,
+            BLOCK_MIN_INDIRECT_BITS,
+            BLOCK_MAX_INDIRECT_BITS,
+            packetFormat.blockDirectBits()
+        ), rewritten);
     }
 
-    private static PalettedContainer readContainer(Reader reader, int minIndirectBits, int directBits) {
+    private PalettedContainer readContainer(
+        Reader reader,
+        int entryCount,
+        int minIndirectBits,
+        int maxIndirectBits,
+        int directBits
+    ) {
         int bits = reader.readUnsignedByte();
         if (bits == 0) {
             int singleValue = reader.readVarInt();
-            int dataLength = reader.readVarInt();
-            long[] data = reader.readLongArray(dataLength);
+            long[] data = packetFormat.hasPackedLongArrayLength()
+                ? reader.readLongArray(reader.readVarInt())
+                : new long[0];
             return PalettedContainer.single(singleValue, data);
         }
 
-        int effectiveBits = normalizeBits(bits, minIndirectBits, directBits);
+        int effectiveBits = normalizeBits(bits, minIndirectBits, maxIndirectBits, directBits);
         int[] palette = null;
-        if (effectiveBits < directBits) {
+        if (effectiveBits <= maxIndirectBits) {
             int paletteLength = reader.readVarInt();
             palette = new int[paletteLength];
             for (int i = 0; i < paletteLength; i++) {
@@ -152,21 +192,30 @@ final class ChunkPacketBlockRewriter {
             }
         }
 
-        int dataLength = reader.readVarInt();
+        int dataLength = packetFormat.hasPackedLongArrayLength()
+            ? reader.readVarInt()
+            : packedLongCount(entryCount, effectiveBits);
         long[] data = reader.readLongArray(dataLength);
         return new PalettedContainer(effectiveBits, palette, data);
     }
 
-    private static void writeContainer(ByteArrayOutputStream output, PalettedContainer container, int minIndirectBits, int directBits) {
+    private static void writeContainer(
+        ByteArrayOutputStream output,
+        PalettedContainer container,
+        PacketFormat packetFormat,
+        int directBits
+    ) {
         int bits = container.bits();
         output.write(bits);
         if (bits == 0) {
             writeVarInt(output, container.singleValue());
-            writeVarInt(output, 0);
+            if (packetFormat.hasPackedLongArrayLength()) {
+                writeVarInt(output, 0);
+            }
             return;
         }
 
-        if (bits < directBits) {
+        if (container.palette() != null) {
             int[] palette = container.palette();
             writeVarInt(output, palette.length);
             for (int id : palette) {
@@ -175,20 +224,29 @@ final class ChunkPacketBlockRewriter {
         }
 
         long[] data = container.data();
-        writeVarInt(output, data.length);
+        if (packetFormat.hasPackedLongArrayLength()) {
+            writeVarInt(output, data.length);
+        }
         for (long value : data) {
             writeLong(output, value);
         }
     }
 
-    private static int normalizeBits(int bits, int minIndirectBits, int directBits) {
+    private static int normalizeBits(int bits, int minIndirectBits, int maxIndirectBits, int directBits) {
         if (bits == 0) {
             return 0;
+        }
+        if (bits > maxIndirectBits) {
+            return directBits;
         }
         if (bits < minIndirectBits) {
             return minIndirectBits;
         }
         return bits;
+    }
+
+    private static int packedLongCount(int entryCount, int bits) {
+        return (entryCount + (64 / bits) - 1) / (64 / bits);
     }
 
     private static void writeVarInt(ByteArrayOutputStream output, int value) {
@@ -247,7 +305,7 @@ final class ChunkPacketBlockRewriter {
             return new PalettedContainer(0, null, new long[0], value);
         }
 
-        static PalettedContainer fromValues(int[] values, int minIndirectBits, int directBits) {
+        static PalettedContainer fromValues(int[] values, int minIndirectBits, int maxIndirectBits, int directBits) {
             Map<Integer, Integer> paletteIndexes = new HashMap<>();
             int[] paletteBuffer = new int[Math.min(values.length, 1 << directBits)];
             int[] localValues = new int[values.length];
@@ -272,14 +330,13 @@ final class ChunkPacketBlockRewriter {
             }
 
             int bits = Math.max(minIndirectBits, bitsFor(paletteSize - 1));
-            if (bits < directBits) {
+            if (bits <= maxIndirectBits) {
                 int[] palette = new int[paletteSize];
                 System.arraycopy(paletteBuffer, 0, palette, 0, paletteSize);
                 return new PalettedContainer(bits, palette, pack(localValues, bits));
             }
 
-            int directValueBits = Math.max(directBits, bitsFor(max(values)));
-            return new PalettedContainer(directValueBits, null, pack(values, directValueBits));
+            return new PalettedContainer(directBits, null, pack(values, directBits));
         }
 
         int[] expand(int size, int directBits) {
@@ -290,7 +347,7 @@ final class ChunkPacketBlockRewriter {
             }
 
             int[] packed = unpack(data, bits, size);
-            if (palette == null || bits >= directBits) {
+            if (palette == null) {
                 return packed;
             }
 
@@ -356,6 +413,18 @@ final class ChunkPacketBlockRewriter {
             return index;
         }
 
+        String preview(int maximumBytes) {
+            StringBuilder preview = new StringBuilder();
+            int end = Math.min(input.length, index + maximumBytes);
+            for (int i = index; i < end; i++) {
+                if (i > index) {
+                    preview.append(' ');
+                }
+                preview.append(String.format("%02X", input[i] & 0xFF));
+            }
+            return preview.length() == 0 ? "<end>" : preview.toString();
+        }
+
         int readUnsignedByte() {
             if (index >= input.length) {
                 throw new IllegalStateException("Unexpected end of chunk buffer.");
@@ -394,6 +463,65 @@ final class ChunkPacketBlockRewriter {
                 result[i] = value;
             }
             return result;
+        }
+    }
+
+    enum PacketFormat {
+        LEGACY(15, 6, 2, true),
+        MODERN_26_2(15, 7, 4, false);
+
+        private final int blockDirectBits;
+        private final int biomeDirectBits;
+        private final int sectionHeaderBytes;
+        private final boolean packedLongArrayLength;
+
+        PacketFormat(int blockDirectBits, int biomeDirectBits, int sectionHeaderBytes, boolean packedLongArrayLength) {
+            this.blockDirectBits = blockDirectBits;
+            this.biomeDirectBits = biomeDirectBits;
+            this.sectionHeaderBytes = sectionHeaderBytes;
+            this.packedLongArrayLength = packedLongArrayLength;
+        }
+
+        int blockDirectBits() {
+            return blockDirectBits;
+        }
+
+        int biomeDirectBits() {
+            return biomeDirectBits;
+        }
+
+        int sectionHeaderBytes() {
+            return sectionHeaderBytes;
+        }
+
+        boolean hasPackedLongArrayLength() {
+            return packedLongArrayLength;
+        }
+
+        static PacketFormat current() {
+            if (fromMinecraftVersion(Bukkit.getMinecraftVersion()) == MODERN_26_2
+                || fromMinecraftVersion(Bukkit.getBukkitVersion()) == MODERN_26_2
+                || fromMinecraftVersion(Bukkit.getVersion()) == MODERN_26_2) {
+                return MODERN_26_2;
+            }
+            return LEGACY;
+        }
+
+        static PacketFormat fromMinecraftVersion(String version) {
+            for (String token : version.split("[^0-9.]+")) {
+                if (token.isEmpty()) {
+                    continue;
+                }
+                String[] parts = token.split("\\.");
+                try {
+                    if (Integer.parseInt(parts[0]) >= 26) {
+                        return MODERN_26_2;
+                    }
+                } catch (NumberFormatException ignored) {
+                    // Continue checking the remaining version tokens.
+                }
+            }
+            return LEGACY;
         }
     }
 

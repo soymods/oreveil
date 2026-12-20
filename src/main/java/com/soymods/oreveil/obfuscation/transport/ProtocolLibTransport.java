@@ -46,6 +46,7 @@ public final class ProtocolLibTransport implements ObfuscationTransport {
     private boolean warnedChunkRewriteFailure;
     private boolean warnedChunkParseFailure;
     private boolean chunkPacketRewriteDisabled;
+    private String chunkPacketRewriteDisabledReason;
 
     public ProtocolLibTransport(
         Plugin plugin,
@@ -72,6 +73,7 @@ public final class ProtocolLibTransport implements ObfuscationTransport {
         this.materialResolver = materialResolver;
         this.protocolManager = ProtocolLibrary.getProtocolManager();
         this.chunkPacketRewriteDisabled = false;
+        this.chunkPacketRewriteDisabledReason = null;
         fallback.start(config, materialResolver);
         if (!compatibility.supportsChunkPacketRewrite()) {
             disableChunkPacketRewrite("The " + compatibility.adapterName() + " compatibility adapter does not support this server's MAP_CHUNK format.");
@@ -111,6 +113,16 @@ public final class ProtocolLibTransport implements ObfuscationTransport {
     @Override
     public boolean handlesChunkDelivery() {
         return true;
+    }
+
+    @Override
+    public ChunkRewriteStatus chunkRewriteStatus() {
+        if (chunkPacketRewriteDisabled) {
+            return ChunkRewriteStatus.disabled(chunkPacketRewriteDisabledReason == null
+                ? "Chunk packet rewrite was disabled for this runtime."
+                : chunkPacketRewriteDisabledReason);
+        }
+        return ChunkRewriteStatus.active("ProtocolLib MAP_CHUNK rewrite probe passed.");
     }
 
     @Override
@@ -169,8 +181,14 @@ public final class ProtocolLibTransport implements ObfuscationTransport {
         BlockPosition position = packet.getBlockPositionModifier().read(0);
         Block block = player.getWorld().getBlockAt(position.getX(), position.getY(), position.getZ());
         Material visibleMaterial = materialResolver.apply(block, player);
-        packet.getBlockData().write(0, WrappedBlockData.createData(visibleMaterial));
-        metrics.recordBlockChangePacketRewrite();
+        // A Material alone has no properties such as a stair's facing/shape or a
+        // chest's facing/type. Replacing an unchanged block with createData()
+        // would therefore send the default state and desynchronise client-side
+        // collision from the server. Only replace blocks that Oreveil masks.
+        if (visibleMaterial != block.getType()) {
+            packet.getBlockData().write(0, WrappedBlockData.createData(visibleMaterial));
+            metrics.recordBlockChangePacketRewrite();
+        }
     }
 
     private void rewriteMultiBlockChange(PacketEvent event) {
@@ -325,6 +343,7 @@ public final class ProtocolLibTransport implements ObfuscationTransport {
 
     private void disableChunkPacketRewrite(String reason) {
         chunkPacketRewriteDisabled = true;
+        chunkPacketRewriteDisabledReason = reason;
         metrics.recordChunkRewriteFailure();
         if (!warnedChunkRewriteFailure) {
             warnedChunkRewriteFailure = true;

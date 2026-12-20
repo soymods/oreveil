@@ -101,6 +101,79 @@ final class ChunkPacketBlockRewriterTest {
     }
 
     @Test
+    void rewritesModern26ChunkBuffersWithoutPackedLongArrayLengths() {
+        ChunkPacketBlockRewriter rewriter = rewriter(
+            Map.of(pack(1, 4, 2), Material.DIAMOND_ORE),
+            Map.of(),
+            material -> switch (material) {
+                case STONE -> STONE;
+                case DIAMOND_ORE -> DIAMOND_ORE;
+                default -> null;
+            },
+            ChunkPacketBlockRewriter.PacketFormat.MODERN_26_2
+        );
+
+        byte[] input = new byte[] {
+            0, 0, 0, 0, // non-air and fluid counts
+            0, DIAMOND_ORE, // single-value block-state palette; no packed-long length
+            0, 0 // single-value biome palette; no packed-long length
+        };
+
+        ChunkPacketBlockRewriter.RewriteResult result = rewriter.rewrite(
+            input,
+            WORLD_ID,
+            World.Environment.NORMAL,
+            0,
+            0,
+            0,
+            16,
+            config()
+        );
+
+        assertTrue(result.changed());
+        // Header (4), block palette (4), 256 packed longs (2,048), biome palette (2).
+        // A length VarInt before the packed longs would make this two bytes longer.
+        assertEquals(2_058, result.bytes().length);
+        assertArrayEquals(new byte[] {0, 0}, Arrays.copyOfRange(result.bytes(), 2_054, 2_056));
+    }
+
+    @Test
+    void switchesLargeBlockPalettesToTheGlobalPalette() {
+        ChunkPacketBlockRewriter rewriter = rewriter(
+            Map.of(pack(1, 4, 2), Material.DIAMOND_ORE),
+            Map.of()
+        );
+        int[] values = new int[4096];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = i % 257;
+        }
+        values[index(1, 4, 2)] = DIAMOND_ORE;
+
+        ChunkPacketBlockRewriter.RewriteResult result = rewriter.rewrite(
+            chunkBuffer(values),
+            WORLD_ID,
+            World.Environment.NORMAL,
+            0,
+            0,
+            0,
+            16,
+            config()
+        );
+
+        assertTrue(result.changed());
+        assertEquals(15, result.bytes()[2] & 0xFF);
+        assertEquals(STONE, readBlockStates(result.bytes())[index(1, 4, 2)]);
+    }
+
+    @Test
+    void recognizesThePaper26VersionString() {
+        assertEquals(
+            ChunkPacketBlockRewriter.PacketFormat.MODERN_26_2,
+            ChunkPacketBlockRewriter.PacketFormat.fromMinecraftVersion("git-Paper-26.2-132-19ebc4a (MC: 26.2)")
+        );
+    }
+
+    @Test
     void unchangedWhenNoCachedEntriesExist() {
         ChunkPacketBlockRewriter rewriter = rewriter(Map.of(), Map.of());
         byte[] input = chunkBuffer(filled(STONE));
@@ -237,6 +310,15 @@ final class ChunkPacketBlockRewriterTest {
         Map<Integer, Material> salt,
         ChunkPacketBlockRewriter.StateIdResolver stateIds
     ) {
+        return rewriter(ores, salt, stateIds, ChunkPacketBlockRewriter.PacketFormat.LEGACY);
+    }
+
+    private static ChunkPacketBlockRewriter rewriter(
+        Map<Integer, Material> ores,
+        Map<Integer, Material> salt,
+        ChunkPacketBlockRewriter.StateIdResolver stateIds,
+        ChunkPacketBlockRewriter.PacketFormat packetFormat
+    ) {
         ChunkPacketBlockRewriter.ChunkEntryProvider provider = new ChunkPacketBlockRewriter.ChunkEntryProvider() {
             @Override
             public Map<Integer, Material> protectedOreEntries(UUID worldId, int chunkX, int chunkZ) {
@@ -248,7 +330,7 @@ final class ChunkPacketBlockRewriterTest {
                 return salt;
             }
         };
-        return new ChunkPacketBlockRewriter(provider, stateIds);
+        return new ChunkPacketBlockRewriter(provider, stateIds, packetFormat);
     }
 
     private static OreveilConfig config() {
@@ -358,7 +440,18 @@ final class ChunkPacketBlockRewriterTest {
             return;
         }
 
+        int maxIndirectBits = minBits == 4 ? 8 : 3;
+        int directBits = minBits == 4 ? 15 : 6;
         int bits = Math.max(minBits, 32 - Integer.numberOfLeadingZeros(paletteIndexes.size() - 1));
+        if (bits > maxIndirectBits) {
+            out.write(directBits);
+            long[] packed = pack(values, directBits);
+            writeVarInt(out, packed.length);
+            for (long value : packed) {
+                writeLong(out, value);
+            }
+            return;
+        }
         out.write(bits);
         writeVarInt(out, paletteIndexes.size());
         for (int i = 0; i < paletteIndexes.size(); i++) {
