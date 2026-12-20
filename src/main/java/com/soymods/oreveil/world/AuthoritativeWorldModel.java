@@ -15,8 +15,10 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.logging.Logger;
 import org.bukkit.Chunk;
+import org.bukkit.ChunkSnapshot;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -83,6 +85,8 @@ public final class AuthoritativeWorldModel {
 
     private static final List<SaltOreRule> SALT_ORE_RULES = saltOreRules();
 
+    private Consumer<Block> fakeOreDropped = block -> { };
+
     public AuthoritativeWorldModel(Plugin plugin, Logger logger, OreveilConfig config, ServerCompatibility compatibility) {
         this.plugin = plugin;
         this.logger = logger;
@@ -129,10 +133,28 @@ public final class AuthoritativeWorldModel {
         return config.protectedOres().contains(material);
     }
 
+    /**
+     * Called with each fake ore position that became exposed and was dropped,
+     * so that players who were shown fake ore there can be sent the real block.
+     */
+    public void onFakeOreDropped(Consumer<Block> listener) {
+        this.fakeOreDropped = listener;
+    }
+
+    /** Real blocks that fake ore may be drawn over. */
+    public static Set<Material> saltHosts() {
+        return SALT_HOSTS;
+    }
+
     // -------------------------------------------------------------------------
     // Chunk lifecycle
     // -------------------------------------------------------------------------
 
+    /**
+     * Indexes a newly loaded chunk, then rechecks the facing edges of its loaded
+     * neighbours: a block on a chunk edge can only be judged exposed once the
+     * chunk beside it is loaded.
+     */
     public void populateChunk(Chunk chunk) {
         ChunkKey key = keyOf(chunk);
         if (protectedOreCache.containsKey(key) && (!config.saltedDistributionEnabled() || saltCache.containsKey(key))) {
@@ -144,12 +166,57 @@ public final class AuthoritativeWorldModel {
         exposedProtectedOreCache.put(key, scan.exposed());
         if (!config.saltedDistributionEnabled()) {
             saltCache.remove(key);
-            return;
+        } else {
+            Map<Integer, Material> salt = new HashMap<>();
+            generateSalt(chunk, salt);
+            saltCache.put(key, salt);
         }
+        recheckNeighbourEdges(chunk);
+    }
 
-        Map<Integer, Material> salt = new HashMap<>();
-        generateSalt(chunk, salt);
-        saltCache.put(key, salt);
+    private void recheckNeighbourEdges(Chunk chunk) {
+        World world = chunk.getWorld();
+        int[][] neighbours = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        for (int[] offset : neighbours) {
+            int neighbourX = chunk.getX() + offset[0];
+            int neighbourZ = chunk.getZ() + offset[1];
+            ChunkKey neighbour = new ChunkKey(world.getUID(), neighbourX, neighbourZ);
+            Map<Integer, Material> ores = protectedOreCache.get(neighbour);
+            Map<Integer, Material> salt = saltCache.get(neighbour);
+            if ((ores == null || ores.isEmpty()) && (salt == null || salt.isEmpty())) {
+                continue;
+            }
+            // The neighbour's edge that touches this chunk.
+            int edgeX = offset[0] == -1 ? 15 : offset[0] == 1 ? 0 : -1;
+            int edgeZ = offset[1] == -1 ? 15 : offset[1] == 1 ? 0 : -1;
+            int baseX = neighbourX << 4;
+            int baseZ = neighbourZ << 4;
+            if (ores != null) {
+                for (int packed : List.copyOf(ores.keySet())) {
+                    if (onEdge(packed, edgeX, edgeZ)) {
+                        int[] loc = unpackLocal(packed);
+                        refreshExposure(world.getBlockAt(baseX + loc[0], loc[1], baseZ + loc[2]));
+                    }
+                }
+            }
+            if (salt != null && config.revealOnExposure()) {
+                for (int packed : List.copyOf(salt.keySet())) {
+                    if (!onEdge(packed, edgeX, edgeZ)) {
+                        continue;
+                    }
+                    int[] loc = unpackLocal(packed);
+                    Block block = world.getBlockAt(baseX + loc[0], loc[1], baseZ + loc[2]);
+                    if (isExposed(block)) {
+                        salt.remove(packed);
+                        fakeOreDropped.accept(block);
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean onEdge(int packed, int edgeX, int edgeZ) {
+        return edgeX >= 0 ? (packed & 0xF) == edgeX : ((packed >> 4) & 0xF) == edgeZ;
     }
 
     public void evictChunk(Chunk chunk) {
@@ -642,15 +709,27 @@ public final class AuthoritativeWorldModel {
         Map<Integer, Material> ores = new HashMap<>();
         Set<Integer> exposed = new HashSet<>();
 
-        for (int x = 0; x < 16; x++) {
-            for (int z = 0; z < 16; z++) {
-                for (int y = minY; y < maxY; y++) {
-                    Block block = world.getBlockAt(baseX + x, y, baseZ + z);
-                    Material type = block.getType();
-                    if (isProtectedOre(type)) {
+        // A snapshot reads block types straight from the section palettes, and
+        // lets the scan skip sections that hold nothing but air.
+        ChunkSnapshot snapshot = chunk.getChunkSnapshot(false, false, false);
+        int minSection = minY >> 4;
+        int maxSection = (maxY - 1) >> 4;
+        for (int section = minSection; section <= maxSection; section++) {
+            if (snapshot.isSectionEmpty(section - minSection)) {
+                continue;
+            }
+            int fromY = Math.max(minY, section << 4);
+            int toY = Math.min(maxY, (section + 1) << 4);
+            for (int y = fromY; y < toY; y++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        Material type = snapshot.getBlockType(x, y, z);
+                        if (!isProtectedOre(type)) {
+                            continue;
+                        }
                         int packed = packLocal(x, y, z);
                         ores.put(packed, type);
-                        if (isExposed(block)) {
+                        if (isExposed(world.getBlockAt(baseX + x, y, baseZ + z))) {
                             exposed.add(packed);
                         }
                     }
@@ -669,6 +748,14 @@ public final class AuthoritativeWorldModel {
             exposed.add(packed);
         } else {
             exposed.remove(packed);
+        }
+        // Fake ore only ever sits in buried stone. Once a position is open to
+        // the air, players see its real block, so it stops being fake ore for
+        // good and chunk packets no longer draw ore there.
+        Map<Integer, Material> salt = saltCache.get(key);
+        if (config.revealOnExposure() && salt != null && salt.containsKey(packed) && isExposed(block)) {
+            salt.remove(packed);
+            fakeOreDropped.accept(block);
         }
     }
 

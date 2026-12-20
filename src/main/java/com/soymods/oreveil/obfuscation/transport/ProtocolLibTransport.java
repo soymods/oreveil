@@ -16,9 +16,11 @@ import com.soymods.oreveil.config.OreveilConfig;
 import com.soymods.oreveil.obfuscation.ObfuscationMetrics;
 import com.soymods.oreveil.util.OreveilScheduler;
 import com.soymods.oreveil.world.AuthoritativeWorldModel;
+import java.util.Map;
 import java.util.function.BiFunction;
 import java.util.logging.Logger;
 import org.bukkit.Chunk;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -26,8 +28,11 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
 /**
- * ProtocolLib-backed transport that rewrites direct block updates and primes
- * delivered chunks with per-player correction after send.
+ * ProtocolLib-backed transport. Chunk packets leave with every protected ore
+ * replaced by its host block, so the only follow-up a clean chunk needs is to
+ * reveal the exposed ores within the viewer's reveal range. Chunks that could
+ * not be cleaned fall back to per-block correction. Direct and multi-block
+ * updates are rewritten as they are sent.
  */
 public final class ProtocolLibTransport implements ObfuscationTransport {
     private final BlockUpdateSyncTransport fallback;
@@ -64,7 +69,7 @@ public final class ProtocolLibTransport implements ObfuscationTransport {
         this.scheduler = plugin instanceof com.soymods.oreveil.bootstrap.OreveilPlugin oreveilPlugin
             ? oreveilPlugin.scheduler()
             : new OreveilScheduler(plugin, plugin.getLogger());
-        this.chunkRewriter = new ChunkPacketBlockRewriter(worldModel);
+        this.chunkRewriter = new ChunkPacketBlockRewriter(AuthoritativeWorldModel.saltHosts());
     }
 
     @Override
@@ -81,7 +86,7 @@ public final class ProtocolLibTransport implements ObfuscationTransport {
             disableChunkPacketRewrite("ProtocolLib does not expose MAP_CHUNK buffer access on this version.");
         }
         registerPacketListener();
-        logger.info("ProtocolLib transport selected. Rewriting outbound block updates and priming chunk delivery.");
+        logger.info("ProtocolLib transport selected. Rewriting outbound chunks and block updates.");
     }
 
     @Override
@@ -274,41 +279,64 @@ public final class ProtocolLibTransport implements ObfuscationTransport {
     }
 
     private void handleChunkPacket(PacketEvent event) {
-        rewriteChunkPacket(event);
-        primeChunkAfterPacket(event);
+        if (!config.obfuscationEnabled()) {
+            return;
+        }
+        PacketContainer packet = event.getPacket();
+        if (packet.getIntegers().size() < 2) {
+            return;
+        }
+
+        int chunkX = packet.getIntegers().read(0);
+        int chunkZ = packet.getIntegers().read(1);
+        Player player = event.getPlayer();
+        ChunkPacketBlockRewriter.HiddenOres hidden = rewriteChunkPacket(event, chunkX, chunkZ);
+        Location location = player.getLocation();
+        switch (ChunkFollowUp.plan(hidden, config, location.getBlockX() >> 4, location.getBlockZ() >> 4, chunkX, chunkZ)) {
+            case CORRECT_EVERY_BLOCK -> {
+                scheduleChunkPrime(player, chunkX, chunkZ, 1L);
+                scheduleChunkPrime(player, chunkX, chunkZ, 4L);
+            }
+            case REVEAL_EXPOSED -> scheduleExposedOreReveal(player, player.getWorld(), chunkX, chunkZ, hidden);
+            case NONE -> {
+            }
+        }
     }
 
-    private void rewriteChunkPacket(PacketEvent event) {
+    /**
+     * Rewrites the chunk packet in place.
+     *
+     * @return the ores it hid, or null when the packet could not be fully cleaned
+     */
+    private ChunkPacketBlockRewriter.HiddenOres rewriteChunkPacket(PacketEvent event, int chunkX, int chunkZ) {
         if (chunkPacketRewriteDisabled) {
-            return;
+            return null;
         }
 
         try {
             PacketContainer packet = event.getPacket();
-            if (packet.getIntegers().size() < 2 || packet.getLevelChunkData().size() <= 0) {
+            if (packet.getLevelChunkData().size() <= 0) {
                 disableChunkPacketRewrite("MAP_CHUNK packet shape is not exposed by this ProtocolLib/server version.");
-                return;
+                return null;
             }
 
-            Player player = event.getPlayer();
-            World world = player.getWorld();
-            int chunkX = packet.getIntegers().read(0);
-            int chunkZ = packet.getIntegers().read(1);
+            World world = event.getPlayer().getWorld();
             WrappedLevelChunkData.ChunkData chunkData = packet.getLevelChunkData().read(0);
             if (chunkData == null || chunkData.getBuffer() == null) {
                 disableChunkPacketRewrite("MAP_CHUNK buffer is not exposed by this ProtocolLib/server version.");
-                return;
+                return null;
             }
 
+            Map<Integer, Material> salt = config.saltedDistributionEnabled()
+                ? worldModel.getSaltEntriesInChunk(world.getUID(), chunkX, chunkZ)
+                : Map.of();
             ChunkPacketBlockRewriter.RewriteResult result = chunkRewriter.rewrite(
                 chunkData.getBuffer(),
-                world.getUID(),
                 world.getEnvironment(),
-                chunkX,
-                chunkZ,
                 compatibility.minBuildHeight(world),
                 compatibility.maxBuildHeight(world),
-                config
+                config,
+                salt
             );
 
             if (result.failed()) {
@@ -319,7 +347,7 @@ public final class ProtocolLibTransport implements ObfuscationTransport {
                         + result.failure().getMessage()
                         + " Future chunk packets will still be rewritten; repeated failures indicate an incompatible runtime packet layout.");
                 }
-                return;
+                return null;
             }
 
             if (result.changed()) {
@@ -327,9 +355,66 @@ public final class ProtocolLibTransport implements ObfuscationTransport {
                 packet.getLevelChunkData().write(0, chunkData);
                 metrics.recordChunkPacketRewrite(result.rewrittenEntries());
             }
+            return result.clean() ? result.hidden() : null;
         } catch (LinkageError | RuntimeException exception) {
             disableChunkPacketRewrite("Runtime packet access failed: " + exception.getMessage());
+            return null;
         }
+    }
+
+    /**
+     * The packet hid every ore in the chunk. One tick later, after the chunk has
+     * reached the client, show the real block for those the player may see.
+     */
+    private void scheduleExposedOreReveal(
+        Player player,
+        World world,
+        int chunkX,
+        int chunkZ,
+        ChunkPacketBlockRewriter.HiddenOres hidden
+    ) {
+        scheduler.runForLater(player, () -> {
+            OreveilConfig current = config;
+            BiFunction<Block, Player, Material> resolver = materialResolver;
+            if (current == null
+                || resolver == null
+                || !player.isOnline()
+                || player.getWorld() != world
+                || !world.isChunkLoaded(chunkX, chunkZ)) {
+                return;
+            }
+
+            Location location = player.getLocation();
+            int[] candidates = ChunkFollowUp.revealCandidates(
+                hidden,
+                current,
+                location.getBlockX() >> 4,
+                location.getBlockZ() >> 4,
+                location.getBlockY(),
+                chunkX,
+                chunkZ
+            );
+            if (candidates.length == 0) {
+                return;
+            }
+
+            metrics.recordChunkPacketPrimed();
+            int baseX = chunkX << 4;
+            int baseZ = chunkZ << 4;
+            for (int packed : candidates) {
+                int y = ChunkPacketBlockRewriter.unpackY(packed);
+                Block block = world.getBlockAt(baseX + (packed & 0xF), y, baseZ + ((packed >> 4) & 0xF));
+                Material type = block.getType();
+                if (!worldModel.isProtectedOre(type)) {
+                    continue;
+                }
+                Material visible = resolver.apply(block, player);
+                if (visible == type) {
+                    fallback.syncBlockToPlayer(player, block, (b, p) -> visible);
+                    metrics.recordChunkPrimeCorrection();
+                }
+            }
+        }, 1L);
     }
 
     private boolean supportsLevelChunkDataAccess() {
@@ -350,20 +435,6 @@ public final class ProtocolLibTransport implements ObfuscationTransport {
             logger.warning("ProtocolLib chunk packet rewrite disabled for this runtime. " + reason
                 + " Oreveil will continue using chunk priming and block update sync fallback.");
         }
-    }
-
-    private void primeChunkAfterPacket(PacketEvent event) {
-        PacketContainer packet = event.getPacket();
-        if (packet.getIntegers().size() < 2) {
-            return;
-        }
-
-        int chunkX = packet.getIntegers().read(0);
-        int chunkZ = packet.getIntegers().read(1);
-        Player player = event.getPlayer();
-
-        scheduleChunkPrime(player, chunkX, chunkZ, 1L);
-        scheduleChunkPrime(player, chunkX, chunkZ, 4L);
     }
 
     private void scheduleChunkPrime(Player player, int chunkX, int chunkZ, long delayTicks) {

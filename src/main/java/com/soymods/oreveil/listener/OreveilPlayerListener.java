@@ -105,7 +105,11 @@ public final class OreveilPlayerListener implements Listener {
             int fromChunkX = event.getFrom().getBlockX() >> 4;
             int fromChunkZ = event.getFrom().getBlockZ() >> 4;
             scheduleExposedOreRefresh(event.getPlayer(), fromChunkX, fromChunkZ, 1L);
-            scheduleExposedOreRefresh(event.getPlayer(), fromChunkX, fromChunkZ, 4L);
+            if (!primerHandlesChunkDelivery()) {
+                // Without packet rewriting a late chunk prime can overwrite the
+                // first reveal, so repeat it once the primes have run.
+                scheduleExposedOreRefresh(event.getPlayer(), fromChunkX, fromChunkZ, 4L);
+            }
         }
     }
 

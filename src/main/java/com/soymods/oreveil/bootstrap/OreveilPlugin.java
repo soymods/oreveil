@@ -92,6 +92,7 @@ public final class OreveilPlugin extends JavaPlugin {
         this.worldModel = new AuthoritativeWorldModel(this, getLogger(), oreveilConfig, compatibility);
         this.exposureService = new ExposureService(getLogger(), oreveilConfig);
         this.obfuscationService = new NetworkObfuscationService(this, getLogger(), oreveilConfig, worldModel, exposureService, compatibility);
+        worldModel.onFakeOreDropped(obfuscationService::syncBlock);
         this.worldGenerationService = new OreveilWorldGenerationService(this, getLogger(), oreveilConfig, compatibility, scheduler);
         this.adminGui = new OreveilAdminGui(this, compatibility);
         this.worldGenerationService.setMutationSync(blocks -> {

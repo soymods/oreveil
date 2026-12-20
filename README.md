@@ -16,7 +16,7 @@ Created by `soymods`.
 
 Oreveil is a server-side Minecraft plugin for blocking x-ray value and seed-assisted ore hunting. It keeps hidden ore state server-authoritative and sends players a cleaned client view until normal gameplay exposes the ore.
 
-Instead of trusting the client to ignore hidden blocks, Oreveil replaces hidden ores with contextually valid host blocks such as stone, deepslate, or netherrack until they are legitimately exposed. With ProtocolLib on compatible runtimes, cached hidden ore and salt positions are rewritten in outgoing chunk data before delivery. On runtimes where full chunk rewriting is unavailable, Oreveil uses chunk priming and block update synchronization to keep the client view aligned.
+Instead of trusting the client to ignore hidden blocks, Oreveil replaces hidden ores with contextually valid host blocks such as stone, deepslate, or netherrack until they are legitimately exposed. With ProtocolLib on compatible runtimes, every protected ore in outgoing chunk data is replaced (and fake ore drawn in) before delivery, so the only block updates that follow are reveals of exposed ores near the player. On runtimes where full chunk rewriting is unavailable, Oreveil uses chunk priming and block update synchronization to keep the client view aligned.
 
 ## Core Model
 
@@ -65,7 +65,7 @@ Instead of trusting the client to ignore hidden blocks, Oreveil replaces hidden 
 
 - Rewrite outbound single-block and multi-block update traffic on a per-player basis.
 - Support ProtocolLib-backed transport when available, with a fallback sync path for compatibility.
-- Rewrite cached hidden ore and salt positions in newly delivered chunks when the runtime exposes a compatible chunk format, then prime those chunks from a cached protected-ore index so exposed ores can be revealed correctly.
+- Replace every protected ore in newly delivered chunks, and draw in fake ore, when the runtime exposes a compatible chunk format. A cleaned chunk then needs only the exposed ores within the reveal range sent to the player; chunks that could not be cleaned are primed block by block instead.
 - Preserve a clean transport boundary for deeper packet integrations.
 
 ## Threat Model

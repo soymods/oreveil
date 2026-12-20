@@ -13,105 +13,186 @@ import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
-import java.util.UUID;
+import java.util.Set;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.junit.jupiter.api.Test;
 
 final class ChunkPacketBlockRewriterTest {
-    private static final UUID WORLD_ID = new UUID(1L, 2L);
     private static final int STONE = 1;
     private static final int DIAMOND_ORE = 2;
     private static final int DEEPSLATE_DIAMOND_ORE = 3;
     private static final int DEEPSLATE = 4;
-    private static final int FAKE_GOLD = 5;
+    private static final int GOLD_ORE = 5;
+    private static final int STAIRS_NORTH = 100;
+    private static final int STAIRS_EAST_INNER = 101;
+    private static final int CHEST_WEST = 200;
+    private static final Set<Material> SALT_HOSTS = Set.of(Material.STONE, Material.DEEPSLATE);
 
     @Test
-    void rewritesProtectedOreInIndirectPalette() {
-        ChunkPacketBlockRewriter rewriter = rewriter(
-            Map.of(pack(1, 4, 2), Material.DIAMOND_ORE),
-            Map.of()
-        );
+    void hidesEveryProtectedOreInThePacket() {
         int[] values = filled(STONE);
         values[index(1, 4, 2)] = DIAMOND_ORE;
+        values[index(9, 12, 15)] = GOLD_ORE;
 
-        byte[] input = chunkBuffer(values);
-        ChunkPacketBlockRewriter.RewriteResult result = rewriter.rewrite(
-            input,
-            WORLD_ID,
-            World.Environment.NORMAL,
-            0,
-            0,
-            0,
-            16,
-            config()
-        );
+        ChunkPacketBlockRewriter.RewriteResult result = rewrite(rewriter(), chunkBuffer(values), 16, Map.of());
 
         assertTrue(result.changed());
-        assertEquals(1, result.rewrittenEntries());
-        assertEquals(STONE, readBlockStates(result.bytes())[index(1, 4, 2)]);
+        assertTrue(result.clean());
+        assertEquals(2, result.rewrittenEntries());
+        int[] states = readBlockStates(result.bytes());
+        assertEquals(STONE, states[index(1, 4, 2)]);
+        assertEquals(STONE, states[index(9, 12, 15)]);
+    }
+
+    @Test
+    void reportsThePositionsOfTheOresItHid() {
+        int[] lower = filled(STONE);
+        int[] upper = filled(STONE);
+        lower[index(1, 4, 2)] = DIAMOND_ORE;
+        upper[index(3, 20, 5)] = DIAMOND_ORE;
+
+        ChunkPacketBlockRewriter.RewriteResult result = rewrite(
+            rewriter(),
+            chunkBuffer(new int[][] {lower, upper}),
+            32,
+            Map.of()
+        );
+
+        Set<Integer> hidden = new HashSet<>();
+        for (int i = 0; i < result.hidden().size(); i++) {
+            hidden.add(result.hidden().position(i));
+        }
+        assertEquals(Set.of(pack(1, 4, 2), pack(3, 20, 5)), hidden);
     }
 
     @Test
     void usesOreOverrideForDeepslateOre() {
-        ChunkPacketBlockRewriter rewriter = rewriter(
-            Map.of(pack(3, 8, 9), Material.DEEPSLATE_DIAMOND_ORE),
-            Map.of()
-        );
         int[] values = filled(STONE);
         values[index(3, 8, 9)] = DEEPSLATE_DIAMOND_ORE;
 
-        ChunkPacketBlockRewriter.RewriteResult result = rewriter.rewrite(
-            chunkBuffer(values),
-            WORLD_ID,
-            World.Environment.NORMAL,
-            0,
-            0,
-            0,
-            16,
-            config()
-        );
+        ChunkPacketBlockRewriter.RewriteResult result = rewrite(rewriter(), chunkBuffer(values), 16, Map.of());
 
         assertTrue(result.changed());
         assertEquals(DEEPSLATE, readBlockStates(result.bytes())[index(3, 8, 9)]);
     }
 
     @Test
-    void rewritesSaltEntryToFakeOreId() {
-        ChunkPacketBlockRewriter rewriter = rewriter(
-            Map.of(),
-            Map.of(pack(6, 2, 1), Material.GOLD_ORE)
-        );
-        int[] values = filled(STONE);
-
-        ChunkPacketBlockRewriter.RewriteResult result = rewriter.rewrite(
-            chunkBuffer(values),
-            WORLD_ID,
-            World.Environment.NORMAL,
-            0,
-            0,
-            0,
+    void drawsFakeOreOnSaltPositions() {
+        ChunkPacketBlockRewriter.RewriteResult result = rewrite(
+            rewriter(),
+            chunkBuffer(filled(STONE)),
             16,
-            config()
+            Map.of(pack(6, 2, 1), Material.GOLD_ORE)
         );
 
         assertTrue(result.changed());
-        assertEquals(FAKE_GOLD, readBlockStates(result.bytes())[index(6, 2, 1)]);
+        assertTrue(result.clean());
+        assertEquals(GOLD_ORE, readBlockStates(result.bytes())[index(6, 2, 1)]);
+        assertEquals(0, result.hidden().size());
+    }
+
+    @Test
+    void neverDrawsFakeOreOverABlockThatIsNotASaltHost() {
+        int[] values = filled(STONE);
+        values[index(6, 2, 1)] = CHEST_WEST;
+
+        ChunkPacketBlockRewriter.RewriteResult result = rewrite(
+            rewriter(),
+            chunkBuffer(values),
+            16,
+            Map.of(pack(6, 2, 1), Material.GOLD_ORE)
+        );
+
+        assertFalse(result.changed());
+        assertTrue(result.clean());
+    }
+
+    @Test
+    void keepsEveryOtherBlockStateExactlyAsItWas() {
+        int[] values = filled(STONE);
+        values[index(0, 0, 0)] = STAIRS_NORTH;
+        values[index(1, 0, 0)] = STAIRS_EAST_INNER;
+        values[index(2, 0, 0)] = CHEST_WEST;
+        values[index(3, 0, 0)] = DIAMOND_ORE;
+
+        ChunkPacketBlockRewriter.RewriteResult result = rewrite(rewriter(), chunkBuffer(values), 16, Map.of());
+
+        int[] expected = values.clone();
+        expected[index(3, 0, 0)] = STONE;
+        assertArrayEquals(expected, readBlockStates(result.bytes()));
+    }
+
+    @Test
+    void copiesSectionsWithoutOresByteForByte() {
+        int[] withOre = filled(STONE);
+        withOre[index(1, 4, 2)] = DIAMOND_ORE;
+        int[] withoutOre = filled(STONE);
+        withoutOre[index(5, 5, 5)] = STAIRS_NORTH;
+        byte[] untouchedSection = chunkBuffer(withoutOre);
+
+        ChunkPacketBlockRewriter.RewriteResult result = rewrite(
+            rewriter(),
+            chunkBuffer(new int[][] {withOre, withoutOre}),
+            32,
+            Map.of()
+        );
+
+        byte[] output = result.bytes();
+        assertArrayEquals(
+            untouchedSection,
+            Arrays.copyOfRange(output, output.length - untouchedSection.length, output.length)
+        );
+    }
+
+    @Test
+    void leavesAPacketWithoutOresUntouched() {
+        int[] values = filled(STONE);
+        values[index(5, 5, 5)] = STAIRS_NORTH;
+
+        ChunkPacketBlockRewriter.RewriteResult result = rewrite(rewriter(), chunkBuffer(values), 16, Map.of());
+
+        assertFalse(result.changed());
+        assertFalse(result.failed());
+        assertTrue(result.clean());
+        assertEquals(0, result.hidden().size());
+    }
+
+    @Test
+    void isNotCleanWhenAHostBlockHasNoStateId() {
+        Map<Material, Integer> ids = new HashMap<>(defaultIds());
+        ids.remove(Material.STONE);
+        ChunkPacketBlockRewriter rewriter = rewriter(new MapStateIds(ids), ChunkPacketBlockRewriter.PacketFormat.LEGACY);
+        int[] values = filled(DEEPSLATE);
+        values[index(1, 4, 2)] = DIAMOND_ORE;
+
+        ChunkPacketBlockRewriter.RewriteResult result = rewrite(rewriter, chunkBuffer(values), 16, Map.of());
+
+        assertFalse(result.failed());
+        assertFalse(result.clean());
+    }
+
+    @Test
+    void isNotCleanWhenFakeOreHasNoStateId() {
+        Map<Material, Integer> ids = new HashMap<>(defaultIds());
+        ids.remove(Material.GOLD_ORE);
+        ChunkPacketBlockRewriter rewriter = rewriter(new MapStateIds(ids), ChunkPacketBlockRewriter.PacketFormat.LEGACY);
+
+        ChunkPacketBlockRewriter.RewriteResult result = rewrite(
+            rewriter,
+            chunkBuffer(filled(STONE)),
+            16,
+            Map.of(pack(6, 2, 1), Material.GOLD_ORE)
+        );
+
+        assertFalse(result.clean());
     }
 
     @Test
     void rewritesModern26ChunkBuffersWithoutPackedLongArrayLengths() {
-        ChunkPacketBlockRewriter rewriter = rewriter(
-            Map.of(pack(1, 4, 2), Material.DIAMOND_ORE),
-            Map.of(),
-            material -> switch (material) {
-                case STONE -> STONE;
-                case DIAMOND_ORE -> DIAMOND_ORE;
-                default -> null;
-            },
-            ChunkPacketBlockRewriter.PacketFormat.MODERN_26_2
-        );
+        ChunkPacketBlockRewriter rewriter = rewriter(new MapStateIds(defaultIds()), ChunkPacketBlockRewriter.PacketFormat.MODERN_26_2);
 
         byte[] input = new byte[] {
             0, 0, 0, 0, // non-air and fluid counts
@@ -119,50 +200,31 @@ final class ChunkPacketBlockRewriterTest {
             0, 0 // single-value biome palette; no packed-long length
         };
 
-        ChunkPacketBlockRewriter.RewriteResult result = rewriter.rewrite(
-            input,
-            WORLD_ID,
-            World.Environment.NORMAL,
-            0,
-            0,
-            0,
-            16,
-            config()
-        );
+        ChunkPacketBlockRewriter.RewriteResult result = rewrite(rewriter, input, 16, Map.of());
 
         assertTrue(result.changed());
-        // Header (4), block palette (4), 256 packed longs (2,048), biome palette (2).
-        // A length VarInt before the packed longs would make this two bytes longer.
-        assertEquals(2_058, result.bytes().length);
-        assertArrayEquals(new byte[] {0, 0}, Arrays.copyOfRange(result.bytes(), 2_054, 2_056));
+        assertTrue(result.clean());
+        assertEquals(4096, result.hidden().size());
+        // A whole section of one state is written back as a single-value palette:
+        // header (4), block palette (2), biome palette (2).
+        assertArrayEquals(new byte[] {0, 0, 0, 0, 0, STONE, 0, 0}, result.bytes());
     }
 
     @Test
     void switchesLargeBlockPalettesToTheGlobalPalette() {
-        ChunkPacketBlockRewriter rewriter = rewriter(
-            Map.of(pack(1, 4, 2), Material.DIAMOND_ORE),
-            Map.of()
-        );
         int[] values = new int[4096];
         for (int i = 0; i < values.length; i++) {
-            values[i] = i % 257;
+            values[i] = 1000 + i % 257;
         }
         values[index(1, 4, 2)] = DIAMOND_ORE;
 
-        ChunkPacketBlockRewriter.RewriteResult result = rewriter.rewrite(
-            chunkBuffer(values),
-            WORLD_ID,
-            World.Environment.NORMAL,
-            0,
-            0,
-            0,
-            16,
-            config()
-        );
+        ChunkPacketBlockRewriter.RewriteResult result = rewrite(rewriter(), chunkBuffer(values), 16, Map.of());
 
         assertTrue(result.changed());
         assertEquals(15, result.bytes()[2] & 0xFF);
-        assertEquals(STONE, readBlockStates(result.bytes())[index(1, 4, 2)]);
+        int[] expected = values.clone();
+        expected[index(1, 4, 2)] = STONE;
+        assertArrayEquals(expected, readBlockStates(result.bytes()));
     }
 
     @Test
@@ -174,163 +236,79 @@ final class ChunkPacketBlockRewriterTest {
     }
 
     @Test
-    void unchangedWhenNoCachedEntriesExist() {
-        ChunkPacketBlockRewriter rewriter = rewriter(Map.of(), Map.of());
-        byte[] input = chunkBuffer(filled(STONE));
-
-        ChunkPacketBlockRewriter.RewriteResult result = rewriter.rewrite(
-            input,
-            WORLD_ID,
-            World.Environment.NORMAL,
-            0,
-            0,
-            0,
-            16,
-            config()
-        );
-
-        assertFalse(result.changed());
-        assertFalse(result.failed());
-    }
-
-    @Test
-    void unchangedWhenReplacementStateIdsCannotBeResolved() {
-        ChunkPacketBlockRewriter rewriter = rewriter(
-            Map.of(pack(1, 4, 2), Material.DIAMOND_ORE),
-            Map.of(),
-            material -> null
-        );
-        byte[] input = chunkBuffer(filled(DIAMOND_ORE));
-
-        ChunkPacketBlockRewriter.RewriteResult result = rewriter.rewrite(
-            input,
-            WORLD_ID,
-            World.Environment.NORMAL,
-            0,
-            0,
-            0,
-            16,
-            config()
-        );
-
-        assertFalse(result.changed());
-        assertFalse(result.failed());
-    }
-
-    @Test
-    void rewritesOnlyEntriesInMatchingVerticalSection() {
-        ChunkPacketBlockRewriter rewriter = rewriter(
-            Map.of(
-                pack(1, 4, 2), Material.DIAMOND_ORE,
-                pack(3, 20, 5), Material.DIAMOND_ORE
-            ),
-            Map.of()
-        );
-        int[] lowerSection = filled(STONE);
-        int[] upperSection = filled(STONE);
-        lowerSection[index(1, 4, 2)] = DIAMOND_ORE;
-        upperSection[index(3, 20, 5)] = DIAMOND_ORE;
-
-        ChunkPacketBlockRewriter.RewriteResult result = rewriter.rewrite(
-            chunkBuffer(new int[][] {lowerSection, upperSection}),
-            WORLD_ID,
-            World.Environment.NORMAL,
-            0,
-            0,
-            0,
-            32,
-            config()
-        );
-
-        assertTrue(result.changed());
-        assertEquals(2, result.rewrittenEntries());
-        assertEquals(STONE, readSectionBlockStates(result.bytes(), 0)[index(1, 4, 2)]);
-        assertEquals(STONE, readSectionBlockStates(result.bytes(), 1)[index(3, 20, 5)]);
-    }
-
-    @Test
     void returnsFailureForMalformedChunkBuffer() {
-        ChunkPacketBlockRewriter rewriter = rewriter(
-            Map.of(pack(1, 4, 2), Material.DIAMOND_ORE),
-            Map.of()
-        );
-
-        ChunkPacketBlockRewriter.RewriteResult result = rewriter.rewrite(
-            new byte[] {0, 1, 2},
-            WORLD_ID,
-            World.Environment.NORMAL,
-            0,
-            0,
-            0,
-            16,
-            config()
-        );
+        ChunkPacketBlockRewriter.RewriteResult result = rewrite(rewriter(), new byte[] {0, 1, 2}, 16, Map.of());
 
         assertTrue(result.failed());
+        assertFalse(result.clean());
         assertNotNull(result.failure());
     }
 
     @Test
     void preservesTrailingBytesAfterSectionData() {
-        ChunkPacketBlockRewriter rewriter = rewriter(
-            Map.of(pack(1, 4, 2), Material.DIAMOND_ORE),
-            Map.of()
-        );
         byte[] input = chunkBuffer(filled(DIAMOND_ORE), new byte[] {9, 8, 7, 6});
 
-        ChunkPacketBlockRewriter.RewriteResult result = rewriter.rewrite(
-            input,
-            WORLD_ID,
-            World.Environment.NORMAL,
-            0,
-            0,
-            0,
-            16,
-            config()
-        );
+        ChunkPacketBlockRewriter.RewriteResult result = rewrite(rewriter(), input, 16, Map.of());
 
         byte[] output = result.bytes();
         byte[] trailing = Arrays.copyOfRange(output, output.length - 4, output.length);
         assertArrayEquals(new byte[] {9, 8, 7, 6}, trailing);
     }
 
-    private static ChunkPacketBlockRewriter rewriter(Map<Integer, Material> ores, Map<Integer, Material> salt) {
-        return rewriter(ores, salt, material -> switch (material) {
-            case STONE -> STONE;
-            case DIAMOND_ORE -> DIAMOND_ORE;
-            case DEEPSLATE_DIAMOND_ORE -> DEEPSLATE_DIAMOND_ORE;
-            case DEEPSLATE -> DEEPSLATE;
-            case GOLD_ORE -> FAKE_GOLD;
-            default -> null;
-        });
-    }
-
-    private static ChunkPacketBlockRewriter rewriter(
-        Map<Integer, Material> ores,
-        Map<Integer, Material> salt,
-        ChunkPacketBlockRewriter.StateIdResolver stateIds
+    private static ChunkPacketBlockRewriter.RewriteResult rewrite(
+        ChunkPacketBlockRewriter rewriter,
+        byte[] input,
+        int maxHeight,
+        Map<Integer, Material> salt
     ) {
-        return rewriter(ores, salt, stateIds, ChunkPacketBlockRewriter.PacketFormat.LEGACY);
+        return rewriter.rewrite(input, World.Environment.NORMAL, 0, maxHeight, config(), salt);
+    }
+
+    private static ChunkPacketBlockRewriter rewriter() {
+        return rewriter(new MapStateIds(defaultIds()), ChunkPacketBlockRewriter.PacketFormat.LEGACY);
     }
 
     private static ChunkPacketBlockRewriter rewriter(
-        Map<Integer, Material> ores,
-        Map<Integer, Material> salt,
         ChunkPacketBlockRewriter.StateIdResolver stateIds,
         ChunkPacketBlockRewriter.PacketFormat packetFormat
     ) {
-        ChunkPacketBlockRewriter.ChunkEntryProvider provider = new ChunkPacketBlockRewriter.ChunkEntryProvider() {
-            @Override
-            public Map<Integer, Material> protectedOreEntries(UUID worldId, int chunkX, int chunkZ) {
-                return ores;
-            }
+        return new ChunkPacketBlockRewriter(stateIds, packetFormat, SALT_HOSTS);
+    }
 
-            @Override
-            public Map<Integer, Material> saltEntries(UUID worldId, int chunkX, int chunkZ) {
-                return salt;
+    private static Map<Material, Integer> defaultIds() {
+        return Map.of(
+            Material.STONE, STONE,
+            Material.DIAMOND_ORE, DIAMOND_ORE,
+            Material.DEEPSLATE_DIAMOND_ORE, DEEPSLATE_DIAMOND_ORE,
+            Material.DEEPSLATE, DEEPSLATE,
+            Material.GOLD_ORE, GOLD_ORE
+        );
+    }
+
+    /** Default-state ids from a map; extra stair and chest states for blocks with properties. */
+    private record MapStateIds(Map<Material, Integer> ids) implements ChunkPacketBlockRewriter.StateIdResolver {
+        @Override
+        public Integer idFor(Material material) {
+            return ids.get(material);
+        }
+
+        @Override
+        public Material materialOf(int stateId) {
+            if (stateId == STAIRS_NORTH || stateId == STAIRS_EAST_INNER) {
+                return Material.OAK_STAIRS;
             }
-        };
-        return new ChunkPacketBlockRewriter(provider, stateIds, packetFormat);
+            if (stateId == CHEST_WEST) {
+                return Material.CHEST;
+            }
+            return switch (stateId) {
+                case STONE -> Material.STONE;
+                case DIAMOND_ORE -> Material.DIAMOND_ORE;
+                case DEEPSLATE_DIAMOND_ORE -> Material.DEEPSLATE_DIAMOND_ORE;
+                case DEEPSLATE -> Material.DEEPSLATE;
+                case GOLD_ORE -> Material.GOLD_ORE;
+                default -> null;
+            };
+        }
     }
 
     private static OreveilConfig config() {

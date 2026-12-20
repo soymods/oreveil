@@ -229,13 +229,27 @@ public final class NetworkObfuscationService {
         }
     }
 
+    /**
+     * Reveals the exposed ores of a chunk that just came within reveal range.
+     * Everything else in it is already hidden on the client, so only reveals are sent.
+     */
     private void syncExposedOresInChunk(Player player, World world, int chunkX, int chunkZ) {
         if (!world.isChunkLoaded(chunkX, chunkZ)) {
             return;
         }
+        int playerY = player.getLocation().getBlockY();
+        int verticalRadius = config.exposedOreRevealVerticalRadiusBlocks();
         for (Block block : worldModel.getProtectedOreBlocksInChunk(world.getChunkAt(chunkX, chunkZ))) {
-            if (exposureService.isLegitimatelyExposed(block)) {
-                transport.syncBlockToPlayer(player, block, this::getClientVisibleMaterial);
+            if (Math.abs(block.getY() - playerY) > verticalRadius) {
+                continue;
+            }
+            Material type = block.getType();
+            if (!worldModel.isProtectedOre(type)) {
+                continue;
+            }
+            Material visible = getClientVisibleMaterial(block, player);
+            if (visible == type) {
+                transport.syncBlockToPlayer(player, block, (b, p) -> visible);
             }
         }
     }
