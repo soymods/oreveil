@@ -79,6 +79,11 @@ public final class ExposureService {
 
         for (BlockFace face : CARDINAL_FACES) {
             Block neighbor = block.getRelative(face);
+            // Reading a block in a chunk that isn't loaded makes the server wait for it, and on
+            // land still being made that wait can hang it. Unknown neighbors don't expose an ore.
+            if (!neighbor.getWorld().isChunkLoaded(neighbor.getX() >> 4, neighbor.getZ() >> 4)) {
+                continue;
+            }
             Material neighborType = removedBlock != null && sameBlock(neighbor, removedBlock)
                 ? Material.AIR
                 : neighbor.getType();
