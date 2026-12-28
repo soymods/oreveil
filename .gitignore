@@ -25,3 +25,6 @@ plugins/
 logs/
 **/logs/
 *.log
+
+# Node tooling
+node_modules/
